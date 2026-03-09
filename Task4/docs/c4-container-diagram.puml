@@ -1,0 +1,60 @@
+@startuml c4-container-diagram-task4
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title C4 Level 2 — Диаграмма контейнеров\nПредоставление ставок по депозитам в системы кол-центров
+
+LAYOUT_WITH_LEGEND()
+
+Person(backoffice_manager, "Менеджер бэк-офиса", "Управляет ставками\nпо депозитам в АБС.")
+Person(cc_operator, "Оператор кол-центра", "Консультирует клиентов\nпо ставкам депозитов.")
+Person(pcc_operator, "Оператор партнёрского\nкол-центра", "Консультирует клиентов\nпо ставкам (внешний).")
+
+System_Boundary(abs, "АБС (Автоматизированная банковская система)") {
+
+    Container(abs_client, "АБС Desktop Client", "Delphi\n(Windows-приложение)", "Существующий клиент АБС.\nИнтерфейс для управления\nставками и продуктами.")
+
+    ContainerDb(abs_oracle_db, "Oracle DB", "Oracle Database", "Существующая основная БД АБС.\nСодержит таблицу ставок\nпо депозитным продуктам.\nМодифицируется менеджером\nбэк-офиса через Desktop Client.")
+
+    Container(deposit_integration_service, "Deposit Integration Service", "Java 17\nSpring Boot 3\nREST API + Scheduler", "НОВЫЙ. Микросервис в контуре АБС.\nДве функции:\n1) REST API GET /api/rates —\n   отдаёт актуальные ставки из Oracle DB\n   (кэш в памяти, TTL=15 мин).\n2) SFTP File Exporter — по расписанию\n   (каждый час / при изменении ставки)\n   генерирует файл ставок и выгружает\n   на SFTP-сервер.")
+}
+
+Container(sftp_server, "SFTP-сервер", "SFTP\n(Инфраструктура банка)", "НОВЫЙ. Файловый сервер.\nХранит актуальные файлы\nсо ставками в директории /rates/.\nАБС имеет права на запись.\nПартнёрский кол-центр —\nтолько на чтение.")
+
+
+System_Boundary(cc, "Система кол-центра банка") {
+
+    Container(cc_backend, "Бэкенд кол-центра", "Java 17\nSpring Boot 3", "Существующий бэкенд.\nНОВАЯ ФУНКЦИЯ: периодический опрос\nАБС Deposit Integration Service\n(каждые 15 минут) и кэширование\nставок в памяти.")
+
+    Container(cc_frontend, "Фронтенд оператора", "React.js", "Существующий веб-интерфейс оператора.\nНОВАЯ ФУНКЦИЯ: раздел\n«Депозитные ставки» —\nтаблица актуальных ставок\nдля консультации клиентов.")
+
+    ContainerDb(cc_db, "PostgreSQL", "PostgreSQL", "Существующая БД\nсистемы кол-центра.")
+}
+
+
+System_Boundary(pcc, "Система партнёрского кол-центра (внешняя)") {
+
+    Container(pcc_sftp_client, "SFTP-клиент / Планировщик", "Технологии партнёра", "НОВАЯ ФУНКЦИЯ (на стороне партнёра).\nПо расписанию (каждый час) скачивает\nс SFTP-сервера последний файл ставок\nи импортирует в систему партнёра.")
+
+    Container(pcc_ui, "Интерфейс оператора\nпартнёра", "Технологии партнёра", "Существующий интерфейс.\nОтображает ставки по депозитам,\nзагруженные из файла.")
+}
+
+
+Rel(backoffice_manager, abs_client, "Обновляет ставки\nпо депозитам", "Десктопный клиент")
+Rel(abs_client, abs_oracle_db, "Читает и записывает ставки", "SQL")
+
+
+Rel(deposit_integration_service, abs_oracle_db, "Читает актуальные ставки\n(read-only, кэш 15 мин)", "SQL")
+
+
+Rel(deposit_integration_service, sftp_server, "Выгружает файл ставок\n(по расписанию / при изменении)", "SFTP")
+
+
+Rel(cc_backend, deposit_integration_service, "Запрашивает актуальные ставки\n(каждые 15 минут)", "HTTP")
+Rel(cc_frontend, cc_backend, "Запрашивает ставки для отображения", "HTTP")
+Rel(cc_operator, cc_frontend, "Просматривает ставки\nдля консультации", "HTTPS")
+
+Rel(pcc_sftp_client, sftp_server, "Скачивает файл ставок\n(по расписанию, раз в час)", "SFTP")
+Rel(pcc_ui, pcc_sftp_client, "Получает ставки\nиз импортированного файла", "Внутренний API партнёра")
+Rel(pcc_operator, pcc_ui, "Просматривает ставки\nдля консультации", "Интерфейс партнёра")
+
+@enduml
