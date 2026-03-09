@@ -1,0 +1,66 @@
+@startuml c4-container-diagram
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title C4 Level 2 — Диаграмма контейнеров\nMVP: Открытие депозитов в интернет-банке банка «Стандарт»
+
+LAYOUT_WITH_LEGEND()
+
+Person(client, "Клиент банка", "Физическое лицо.\nОткрывает депозит через интернет-банк.")
+Person(backoffice_manager, "Менеджер бэк-офиса", "Обрабатывает заявки на депозиты.\nУправляет ставками в АБС.")
+
+System_Boundary(ib, "Интернет-банк") {
+
+    Container(web_app, "Web Application\n(монолит)", "ASP.NET MVC 4.5\n.NET Framework 4.5\nMS SQL", "Существующий монолит.\nОбрабатывает авторизацию, навигацию\nи маршрутизирует депозитные запросы\nк Deposit Service.\nТочка входа для клиента.")
+
+    Container(deposit_service, "Deposit Service", "Java 17\nSpring Boot 3\nREST API", "НОВЫЙ. Микросервис управления\nдепозитами.\nРеализует бизнес-логику:\n— просмотр ставок\n— создание заявки\n— подтверждение по СМС (OTP)\n— получение статуса из АБС.")
+
+    ContainerDb(deposit_db, "Deposit DB", "MS SQL", "НОВЫЙ. База данных\nDeposit Service.\nХранит заявки клиентов\nи их текущие статусы.")
+
+    Container(redis_cache, "Redis Cache", "Redis", "НОВЫЙ. Кэш ставок по депозитам.\nОбновляется при изменении данных\nв АБС (TTL или push-обновление).\nОбеспечивает отклик < 1 сек.")
+
+    Container(kafka, "Apache Kafka", "Apache Kafka\n(Message Broker)", "НОВЫЙ. Брокер сообщений.\nИзолирует интернет-банк от АБС.\nТопики:\n— deposit-applications\n— deposit-events")
+}
+
+System_Boundary(abs, "АБС (Автоматизированная банковская система)") {
+
+    Container(abs_client, "АБС Desktop Client", "Delphi\n(Windows-приложение)", "Существующий клиент АБС.\nИнтерфейс для менеджеров бэк-офиса.\nПоказывает поступившие заявки\nна депозит и позволяет их обрабатывать.")
+
+    Container(abs_logic, "АБС Business Logic", "Oracle\nPL/SQL Procedures", "Существующий слой бизнес-логики.\nРеализован хранимыми процедурами\nв Oracle DB. Открывает депозитные\nсчета, меняет статусы заявок,\nтриггерит отправку уведомлений.")
+
+    ContainerDb(abs_oracle_db, "Oracle DB", "Oracle Database", "Существующая основная БД АБС.\nХранит счета, операции, заявки,\nставки по продуктам.")
+
+    Container(kafka_adapter, "АБС Kafka Adapter", "Java 17\nSpring Boot\n(Kafka Consumer/Producer)", "НОВЫЙ. Адаптер интеграции АБС с Kafka.\nПотребляет заявки из топика\ndeposit-applications и записывает\nих в Oracle DB.\nПубликует события об изменении\nстатуса в топик deposit-events.\nРазработан командой АБС\n(Java-специалисты внутри отдела).")
+
+    Container(abs_rates_api, "АБС Rates API", "Java 17\nSpring Boot\nREST API", "НОВЫЙ. REST API для предоставления\nставок по депозитам внешним системам.\nЧитает ставки из Oracle DB.\nРазработан командой АБС.")
+}
+
+System_Ext(sms_gateway, "СМС-шлюз", "Служба отправки СМС.\nПоддерживается IT-отделом банка.")
+System_Ext(telecom, "Телеком-оператор", "Внешний. Доставляет СМС.")
+
+Rel(client, web_app, "Просматривает депозиты,\nподаёт заявку", "HTTPS")
+Rel(web_app, deposit_service, "Запрашивает список депозитов,\nсоздаёт заявку, проверяет статус", "HTTP")
+
+Rel(deposit_service, deposit_db, "Сохраняет заявку,\nчитает/обновляет статус", "SQL")
+Rel(deposit_service, redis_cache, "Читает кэшированные ставки.\nОбновляет кэш при необходимости", "Redis")
+Rel(deposit_service, abs_rates_api, "Получает актуальные ставки\n(при промахе кэша)", "HTTP")
+
+Rel(deposit_service, kafka, "Публикует заявку на депозит\n[topic: deposit-applications]", "Kafka Producer")
+Rel(kafka, deposit_service, "Получает события\nоб изменении статуса заявки\n[topic: deposit-events]", "Kafka Consumer")
+
+Rel(kafka, kafka_adapter, "Передаёт заявку на депозит\n[topic: deposit-applications]", "Kafka Consumer")
+Rel(kafka_adapter, abs_oracle_db, "Записывает заявку,\nчитает статусы", "SQL")
+Rel(kafka_adapter, kafka, "Публикует событие:\nстатус заявки изменён\n[topic: deposit-events]", "Kafka Producer")
+
+Rel(abs_client, abs_oracle_db, "Читает и обрабатывает заявки,\nизменяет ставки", "SQL")
+Rel(abs_logic, abs_oracle_db, "Выполняет бизнес-операции:\nоткрытие депозита, статусы", "PL/SQL Procedures")
+Rel(abs_rates_api, abs_oracle_db, "Читает актуальные ставки\nпо депозитным продуктам", "SQL")
+
+Rel(abs_logic, sms_gateway, "Отправляет уведомления клиенту:\nставка подтверждена,\nдепозит открыт", "HTTP")
+
+Rel(deposit_service, sms_gateway, "Отправляет OTP-код\nдля подтверждения заявки", "HTTP")
+
+Rel(sms_gateway, telecom, "Передаёт СМС-сообщение", "API телеком-оператора")
+
+Rel(backoffice_manager, abs_client, "Просматривает заявки,\nподтверждает условия,\nоткрывает депозит", "Десктопный клиент")
+
+@enduml
