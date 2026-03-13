@@ -1,0 +1,80 @@
+@startuml c4-container-diagram-task5
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title C4 Level 2 — Диаграмма контейнеров\nОнлайн-заявка на кредит (финальное состояние, год)
+
+LAYOUT_WITH_LEGEND()
+
+Person(existing_client, "Клиент банка", "Существующий клиент.\nПользуется интернет-банком.")
+Person(new_client, "Потенциальный клиент", "Новый клиент.\nПользуется сайтом.")
+Person(branch_manager, "Менеджер отделения", "Обрабатывает заявки\nс сайта в АБС.")
+
+System_Boundary(site, "Сайт банка") {
+    Container(site_frontend, "Frontend сайта", "React.js", "Существующий.\nНОВАЯ ФУНКЦИЯ: страница\nкредитных предложений +\nформа предварительной заявки\n(ФИО, телефон, паспорт).")
+    Container(site_backend, "Backend сайта", "PHP", "Существующий.\nНОВАЯ ФУНКЦИЯ: эндпоинт\nдля приёма кредитной заявки\nи проксирования в Loan Service.")
+}
+
+System_Boundary(ib, "Интернет-банк") {
+    Container(web_app, "Web Application\n(монолит)", "ASP.NET MVC", "Существующий монолит.\nТочка входа для клиента.\nМаршрутизирует кредитные\nзапросы в Loan Service.")
+
+    Container(loan_service, "Loan Service", "Spring Boot 3\nHTTP + Scheduler", "НОВЫЙ. Микросервис управления\nкредитными заявками.")
+
+    ContainerDb(loan_db, "Loan DB", "PostgreSQL", "НОВЫЙ. БД Loan Service.\nХранит:\n— кредитные заявки\n— предодобренные предложения (TTL)\n— статусы заявок")
+
+    Container(kafka, "Apache Kafka", "Apache Kafka\n(Message Broker)", "Общая инфраструктура.\nТопики для кредитного процесса:\n— loan-applications (ИБ → конвейер)\n— loan-events (конвейер → ИБ)")
+}
+
+System_Boundary(conveyor, "Кредитный конвейер") {
+    Container(credit_conveyor_app, "Credit Conveyor\n", "Camunda BPM\nJava handlers\nOracle DB", "Существующий.\nОбрабатывает кредитные заявки\nпо бизнес-процессу.\nНОВОЕ: Kafka Consumer handler\n(читает топик loan-applications)\nНОВОЕ: HTTP эндпоинт\nдля экспресс-приёма предодобренных заявок.")
+}
+
+System_Boundary(scoring, "Система кредитного скоринга") {
+    Container(scoring_api, "Scoring API", "HTTP", "Существующий.\nРассчитывает скоринговый балл.\nДля новых клиентов — использует\nтолько данные БКИ.\nДля существующих - АБС + БКИ.")
+    ContainerDb(scoring_db, "Scoring DB", "PostgreSQL", "Существующий.\nМодель ML, история скорингов.")
+}
+
+System_Boundary(abs, "АБС") {
+    Container(abs_client, "АБС Desktop Client", "Delphi", "Существующий.\nМенеджер отделения видит\nзаявки с сайта и продолжает\nработу с ними.")
+    ContainerDb(abs_oracle_db, "Oracle DB", "Oracle Database", "Существующий.\nСодержит данные клиентов,\nсчета, историю операций.\nПолучает заявки с сайта\nчерез ежедневный sync.")
+}
+
+System_Ext(bki, "БКИ\n(Бюро кредитных историй)", "Внешняя система.\nREST API для получения\nкредитной истории по паспорту.")
+System_Ext(sms_gateway, "СМС-шлюз", "Отправка OTP и\nСМС-уведомлений.")
+
+
+Rel(new_client, site_frontend, "Просматривает кредитные\nпредложения, заполняет форму\nзаявки (паспорт optional)", "HTTPS")
+Rel(site_frontend, site_backend, "Отправляет форму заявки", "HTTPS / JSON")
+
+Rel(site_backend, loan_service, "Передаёт заявку потенциального\nклиента (ФИО, телефон, паспорт)", "HTTP")
+
+Rel(existing_client, web_app, "Просматривает предодобренное\nпредложение, подаёт заявку\nна кредит", "HTTPS")
+Rel(web_app, loan_service, "Получает список кредитов\nи предодобренное предложение,\nсоздаёт кредитную заявку", "HTTP")
+
+Rel(loan_service, loan_db, "Сохраняет заявки, читает\nпредодобренные предложения,\nобновляет статусы", "SQL ")
+
+Rel(loan_service, scoring_api, "1) Скоринг для заявок с сайта\n(паспортные данные → БКИ)\n2) Ночной batch: предрасчёт\nпредодобренных предложений\n(только нерабочее время)", "HTTP")
+
+Rel(loan_service, kafka, "Публикует обычную заявку\n[topic: loan-applications]", "Kafka Producer")
+
+Rel(kafka, credit_conveyor_app, "Передаёт заявку\n[topic: loan-applications]", "Kafka Consumer")
+
+
+Rel(loan_service, credit_conveyor_app, "ЭКСПРЕСС-КАНАЛ:\nПередаёт предодобренную заявку\nнапрямую (минуя batch-sync АБС).\nГарантирует обработку за 1 день.", "HTTP")
+
+Rel(credit_conveyor_app, kafka, "Публикует событие:\nстатус заявки изменился\n[topic: loan-events]", "Kafka Producer")
+
+Rel(kafka, loan_service, "Получает событие смены статуса\n[topic: loan-events]", "Kafka Consumer")
+
+Rel(loan_service, sms_gateway, "OTP для ИБ-заявки;\nСМС о статусе заявки;\nСМС «прийти в отделение»\n(для заявок с сайта)", "HTTP")
+
+Rel(loan_service, abs_oracle_db, "Ежедневный batch sync:\nзаявки с сайта → АБС\n(1 раз в сутки, ночью)", "SQL (batch)")
+
+Rel(branch_manager, abs_client, "Видит заявку с сайта,\nпродолжает обработку\n(тот же loan_application_id)", "АБС Desktop Client")
+Rel(abs_client, abs_oracle_db, "Читает заявки", "Native Oracle")
+
+Rel(scoring_api, bki, "Запрашивает кредитную историю\nпо паспортным данным клиента", "HTTPS")
+Rel(scoring_api, scoring_db, "Читает ML-модель,\nсохраняет результаты", "SQL")
+
+Rel(credit_conveyor_app, scoring_api, "Запрашивает актуальный\nскоринг в ходе обработки\nзаявки (при необходимости)", "HTTP")
+
+@enduml
